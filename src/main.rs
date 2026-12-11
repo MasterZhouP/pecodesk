@@ -850,7 +850,9 @@ impl App {
         let w = RAIL_ICON + (POP_W - RAIL_ICON) * pw;
         let hh = RAIL_ICON + (POP_H - RAIL_ICON) * ph;
         let radius = POP_R_MIN + (POP_R_MAX - POP_R_MIN) * pw;
-        (hub_l, hub_bottom - hh, hub_l + w, hub_bottom, radius)
+        // 起点贴在 Hub 按钮左缘；完全展开后左缘推到屏幕边，整体更靠左
+        let left = hub_l * (1.0 - pw);
+        (left, hub_bottom - hh, left + w, hub_bottom, radius)
     }
 
     fn start_pop_anim(&mut self) {
