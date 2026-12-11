@@ -386,9 +386,9 @@ unsafe fn create_panels(scale: f32, work: (f32, f32, f32, f32)) {
     );
     let entry = make_panel(
         wl + RAIL_W + 26.0,
-        wb - (ENTRY_H * 2.0 + ENTRY_GAP + 34.0),
+        wb - (ENTRY_H + 34.0),
         ENTRY_W + SH * 2.0,
-        ENTRY_H * 2.0 + ENTRY_GAP + SH * 2.0,
+        ENTRY_H + SH * 2.0,
         scale,
     );
     // 只占左下角一块：面板最大 900x520，四周留 20 的阴影余量。
@@ -742,9 +742,6 @@ impl App {
                 if y >= SH && y <= SH + ENTRY_H {
                     return (Kind::Entry, 0);
                 }
-                if y >= SH + ENTRY_H + ENTRY_GAP && y <= SH + ENTRY_H * 2.0 + ENTRY_GAP {
-                    return (Kind::Entry, 1);
-                }
                 (Kind::Entry, usize::MAX)
             }
             Kind::Drawer => {
@@ -783,8 +780,6 @@ impl App {
             }
             Kind::Entry => {
                 if idx == 0 {
-                    self.toggle_drawer();
-                } else if idx == 1 {
                     self.organize_flow();
                 }
             }
@@ -1180,8 +1175,7 @@ fn paint_entry(g: &mut Gfx, c: &mut Canvas, st: &State) {
     let t1 = SH;
     let t2 = SH + ENTRY_H + ENTRY_GAP;
     let rows = [
-        (t1, "全部应用", format!("{} 个程序 · 点一下展开", st.drawer_items.len())),
-        (t2, "文件收纳", "D:\\Desk · 桌面文件收进这里".to_string()),
+        (t1, "文件收纳", "D:\\Desk · 桌面文件收进这里".to_string()),
     ];
 
     for (i, (t, title, sub)) in rows.iter().enumerate() {
@@ -1264,7 +1258,7 @@ fn paint_drawer(g: &mut Gfx, c: &mut Canvas, st: &State) {
         if pw > 0.62 {
         c.text_right(
             g,
-            &format!("共 {} 项 · 滚轮翻页 · 点空白关闭", st.drawer_items.len()),
+            &format!("共 {} 项 · 按名称排序 · 滚轮翻页", st.drawer_items.len()),
             (r - 380.0).max(l + POP_PAD + 120.0),
             t + 24.0,
             r - POP_PAD,
@@ -1284,8 +1278,13 @@ fn paint_drawer(g: &mut Gfx, c: &mut Canvas, st: &State) {
             if i >= st.drawer_items.len() {
                 continue;
             }
-            // 相位差错落：越靠后的格子进场越晚，但共用同一条弹簧进度
-            let local = ease_out_cubic((ph - 0.30 - i as f32 * POP_STAGGER) / POP_ITEM_DUR);
+            // 相位差错落：按"当前页第几格"递延，翻页后重新从左上角进场；展开完成后一律满亮
+            let cell = (row * POP_COLS + col) as f32;
+            let local = if ph >= 0.999 {
+                1.0
+            } else {
+                ease_out_cubic((ph - 0.30 - cell * POP_STAGGER) / POP_ITEM_DUR)
+            };
             if local <= 0.004 {
                 continue;
             }
