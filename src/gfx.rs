@@ -46,6 +46,114 @@ fn pixel_format() -> D2D1_PIXEL_FORMAT {
     }
 }
 
+/// 屏幕底图：抓一次屏、降采样、模糊，作为各面板的毛玻璃底
+pub struct Glass {
+    pub div: u32,
+    pub w: u32,
+    pub h: u32,
+    pub data: Vec<u8>,
+}
+
+impl Glass {
+    /// 抓当前屏幕，按 div 降采样后做三遍箱式模糊
+    pub unsafe fn capture(div: u32, radius: usize) -> Option<Glass> {
+        let div = div.max(1);
+        let sw = GetSystemMetrics(SM_CXSCREEN);
+        let sh = GetSystemMetrics(SM_CYSCREEN);
+        if sw <= 0 || sh <= 0 {
+            return None;
+        }
+        let tw = (sw as u32 / div).max(1);
+        let th = (sh as u32 / div).max(1);
+
+        let sdc = GetDC(None);
+        let mdc = CreateCompatibleDC(Some(sdc));
+        let mut bmi = BITMAPINFO::default();
+        bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        bmi.bmiHeader.biWidth = tw as i32;
+        bmi.bmiHeader.biHeight = -(th as i32);
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = 0;
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let dib = CreateDIBSection(Some(mdc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+        let old = SelectObject(mdc, HGDIOBJ(dib.0));
+        let _ = SetStretchBltMode(mdc, HALFTONE);
+        let _ = StretchBlt(mdc, 0, 0, tw as i32, th as i32, Some(sdc), 0, 0, sw, sh, SRCCOPY);
+        let size = (tw * th * 4) as usize;
+        let mut data = vec![0u8; size];
+        if !bits.is_null() {
+            std::ptr::copy_nonoverlapping(bits as *const u8, data.as_mut_ptr(), size);
+        }
+        let _ = SelectObject(mdc, old);
+        let _ = DeleteObject(HGDIOBJ(dib.0));
+        let _ = DeleteDC(mdc);
+        ReleaseDC(None, sdc);
+
+        if radius > 0 {
+            box_blur(&mut data, tw as usize, th as usize, radius);
+            box_blur(&mut data, tw as usize, th as usize, radius);
+            box_blur(&mut data, tw as usize, th as usize, radius);
+        }
+        Some(Glass { div, w: tw, h: th, data })
+    }
+}
+
+/// 单通道盒式模糊（滑动窗口，一遍同时处理横竖）
+fn box_blur(data: &mut [u8], w: usize, h: usize, radius: usize) {
+    if w < 2 || h < 2 || radius == 0 {
+        return;
+    }
+    let mut tmp = vec![0u8; data.len()];
+    let win = radius * 2 + 1;
+    for y in 0..h {
+        let row = y * w * 4;
+        for ch in 0..4 {
+            let mut sum: u32 = 0;
+            for x in 0..=radius.min(w - 1) {
+                sum += data[row + x * 4 + ch] as u32;
+            }
+            let mut count = radius.min(w - 1) + 1;
+            for x in 0..w {
+                tmp[row + x * 4 + ch] = (sum / count as u32) as u8;
+                let out = x.saturating_sub(radius);
+                let add = x + radius + 1;
+                if x >= radius {
+                    sum -= data[row + out * 4 + ch] as u32;
+                    count -= 1;
+                }
+                if add < w {
+                    sum += data[row + add * 4 + ch] as u32;
+                    count += 1;
+                }
+            }
+        }
+    }
+    for x in 0..w {
+        for ch in 0..4 {
+            let mut sum: u32 = 0;
+            for y in 0..=radius.min(h - 1) {
+                sum += tmp[(y * w + x) * 4 + ch] as u32;
+            }
+            let mut count = radius.min(h - 1) + 1;
+            for y in 0..h {
+                data[(y * w + x) * 4 + ch] = (sum / count as u32) as u8;
+                let out = y.saturating_sub(radius);
+                let add = y + radius + 1;
+                if y >= radius {
+                    sum -= tmp[(out * w + x) * 4 + ch] as u32;
+                    count -= 1;
+                }
+                if add < h {
+                    sum += tmp[(add * w + x) * 4 + ch] as u32;
+                    count += 1;
+                }
+            }
+        }
+    }
+    let _ = win;
+}
+
 pub struct Gfx {
     pub d2d: ID2D1Factory,
     pub dwrite: IDWriteFactory,
@@ -156,6 +264,7 @@ pub struct Canvas {
     rt: ID2D1DCRenderTarget,
     drawing: bool,
     icons: HashMap<String, ID2D1Bitmap>,
+    glass: Option<ID2D1Bitmap>,
 }
 
 impl Drop for Canvas {
@@ -193,7 +302,63 @@ impl Canvas {
         let rt = gfx.d2d.CreateDCRenderTarget(&props)?;
         let screen_dc = GetDC(None);
 
-        Ok(Canvas { hwnd, scale, w, h, mem_dc, _old: old, _dib: dib, bits, screen_dc, rt, drawing: false, icons: HashMap::new() })
+        Ok(Canvas { hwnd, scale, w, h, mem_dc, _old: old, _dib: dib, bits, screen_dc, rt, drawing: false, icons: HashMap::new(), glass: None })
+    }
+
+    /// 把窗口对应的模糊底图裁一块进来，画的时候直接拉伸铺满
+    pub fn set_glass_region(&mut self, glass: &Glass, l: i32, t: i32, w: i32, h: i32) {
+        let d = glass.div as i32;
+        let x0 = (l / d).clamp(0, glass.w as i32 - 1) as u32;
+        let y0 = (t / d).clamp(0, glass.h as i32 - 1) as u32;
+        let x1 = (((l + w) / d) as u32).min(glass.w).max(x0 + 1);
+        let y1 = (((t + h) / d) as u32).min(glass.h).max(y0 + 1);
+        let cw = (x1 - x0).min(glass.w - x0);
+        let ch = (y1 - y0).min(glass.h - y0);
+        if cw == 0 || ch == 0 {
+            self.glass = None;
+            return;
+        }
+        let mut buf = vec![0u8; (cw * ch * 4) as usize];
+        for y in 0..ch {
+            let src = (((y0 + y) * glass.w + x0) * 4) as usize;
+            let dst = (y * cw * 4) as usize;
+            buf[dst..dst + (cw * 4) as usize].copy_from_slice(&glass.data[src..src + (cw * 4) as usize]);
+        }
+        unsafe {
+            let props = D2D1_BITMAP_PROPERTIES { pixelFormat: pixel_format(), dpiX: 96.0, dpiY: 96.0 };
+            if let Ok(b) = self.rt.CreateBitmap(
+                D2D_SIZE_U { width: cw, height: ch },
+                Some(buf.as_ptr() as *const core::ffi::c_void),
+                cw * 4,
+                &props,
+            ) {
+                self.glass = Some(b);
+            }
+        }
+    }
+
+    /// 圆角范围内铺一层模糊底（毛玻璃），再叠色
+    pub fn draw_glass(&mut self, gfx: &Gfx, l: f32, t: f32, r: f32, b: f32, radius: f32) {
+        let Some(bmp) = self.glass.clone() else { return };
+        unsafe {
+            let Ok(geo) = gfx.d2d.CreateRoundedRectangleGeometry(&round_rect(l, t, r, b, radius)) else { return };
+            let Ok(geo) = geo.cast::<ID2D1Geometry>() else { return };
+            let params = D2D1_LAYER_PARAMETERS {
+                contentBounds: rect(l - 2.0, t - 2.0, r + 2.0, b + 2.0),
+                geometricMask: std::mem::ManuallyDrop::new(Some(geo)),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: windows_numerics::Matrix3x2 { m11: 1.0, m12: 0.0, m21: 0.0, m22: 1.0, m31: 0.0, m32: 0.0 },
+                opacity: 1.0,
+                opacityBrush: std::mem::ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS_NONE,
+            };
+            let Ok(layer) = self.rt.CreateLayer(None) else { return };
+            self.rt.PushLayer(&params, &layer);
+            // 底图按整块画布 1:1 铺，圆角遮罩负责裁形，避免动画中拉伸错位
+            let full = rect(0.0, 0.0, self.w as f32 / self.scale, self.h as f32 / self.scale);
+            let _ = self.rt.DrawBitmap(&bmp, Some(&full), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+            self.rt.PopLayer();
+        }
     }
 
     pub unsafe fn begin(&mut self) {

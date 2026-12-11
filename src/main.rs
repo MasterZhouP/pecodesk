@@ -21,7 +21,7 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use gfx::{color, rgba, Canvas, Gfx};
+use gfx::{color, rgba, Canvas, Glass, Gfx};
 
 const RAIL_W: f32 = 62.0;
 const RAIL_ICON: f32 = 46.0;
@@ -37,6 +37,8 @@ const CARD_GAP: f32 = 14.0;
 
 // —— Hub 弹出面板 ——
 const POP_W: f32 = 900.0;
+/// 展开面板的左缘：贴住侧栏右侧，不和侧栏重叠
+const POP_LEFT: f32 = RAIL_W + 12.0;
 const POP_H: f32 = 520.0;
 const POP_R_MIN: f32 = 13.0;      // 与 Hub 按钮同一圆角，起手无跳变
 const POP_R_MAX: f32 = 22.0;
@@ -135,6 +137,7 @@ struct App {
     gfx: Gfx,
     st: State,
     panels: Vec<Panel>,
+    glass: Option<Glass>,
 }
 
 thread_local! {
@@ -243,7 +246,8 @@ fn real_main() {
             pop_anim: false,
         };
 
-        let app = App { gfx, st, panels: Vec::new() };
+        let glass = unsafe { Glass::capture(4, 5) };
+        let app = App { gfx, st, panels: Vec::new(), glass };
         APP.with(|a| *a.borrow_mut() = Some(app));
 
         log("panels...");
@@ -389,7 +393,7 @@ unsafe fn create_panels(scale: f32, work: (f32, f32, f32, f32)) {
     );
     // 只占左下角一块：面板最大 900x520，四周留 20 的阴影余量。
     // 点击面板外部靠 SetCapture 接住，不再用全屏窗口，省掉每帧 22MB 上传。
-    let pop_w = (POP_W + 40.0).min(wr - wl);
+    let pop_w = (POP_LEFT + POP_W + 40.0).min(wr - wl);
     let pop_h = (POP_H + 40.0).min(wb - wt);
     let drawer = make_panel(wl, wb - pop_h, pop_w, pop_h, scale);
 
@@ -411,7 +415,12 @@ unsafe fn create_panels(scale: f32, work: (f32, f32, f32, f32)) {
             let _ = GetClientRect(p.hwnd, &mut cr);
             let w = (cr.right - cr.left).max(1);
             let h = (cr.bottom - cr.top).max(1);
-            if let Ok(c) = Canvas::new(&app.gfx, p.hwnd, scale, w, h) {
+            if let Ok(mut c) = Canvas::new(&app.gfx, p.hwnd, scale, w, h) {
+                if let Some(gl) = app.glass.as_ref() {
+                    let mut wr = RECT::default();
+                    let _ = GetWindowRect(p.hwnd, &mut wr);
+                    c.set_glass_region(gl, wr.left, wr.top, w, h);
+                }
                 p.canvas = Some(c);
             }
         }
@@ -816,7 +825,12 @@ impl App {
                 let w = (cr.right - cr.left).max(1);
                 let h = (cr.bottom - cr.top).max(1);
                 let hwnd = self.panels[i].hwnd;
-                if let Ok(c) = Canvas::new(&self.gfx, hwnd, self.st.scale, w, h) {
+                if let Ok(mut c) = Canvas::new(&self.gfx, hwnd, self.st.scale, w, h) {
+                    if let Some(gl) = self.glass.as_ref() {
+                        let mut wr = RECT::default();
+                        let _ = GetWindowRect(hwnd, &mut wr);
+                        c.set_glass_region(gl, wr.left, wr.top, w, h);
+                    }
                     self.panels[i].canvas = Some(c);
                 }
             }
@@ -850,8 +864,8 @@ impl App {
         let w = RAIL_ICON + (POP_W - RAIL_ICON) * pw;
         let hh = RAIL_ICON + (POP_H - RAIL_ICON) * ph;
         let radius = POP_R_MIN + (POP_R_MAX - POP_R_MIN) * pw;
-        // 起点贴在 Hub 按钮左缘；完全展开后左缘推到屏幕边，整体更靠左
-        let left = hub_l * (1.0 - pw);
+        // 起点贴在 Hub 按钮左缘，长开后右移让开侧栏
+        let left = hub_l + (POP_LEFT - hub_l) * pw;
         (left, hub_bottom - hh, left + w, hub_bottom, radius)
     }
 
@@ -921,6 +935,13 @@ impl App {
             }
             p.canvas = None; // 收回结束才释放画布
         }
+        // 弹层收起后把左下入口放回来
+        if let Some(p) = self.panels.iter().find(|p| p.kind == Kind::Entry) {
+            unsafe {
+                let _ = ShowWindow(p.hwnd, SW_SHOWNOACTIVATE);
+                place_on_desktop(p.hwnd);
+            }
+        }
     }
 
     fn toggle_drawer(&mut self) {
@@ -941,6 +962,10 @@ impl App {
                 }
             }
             self.start_pop_anim();
+            // 弹层盖住左下角时把入口面板藏起来，避免透出来
+            if let Some(p) = self.panels.iter().find(|p| p.kind == Kind::Entry) {
+                unsafe { let _ = ShowWindow(p.hwnd, SW_HIDE); }
+            }
             self.paint_kind(Kind::Drawer);
         }
     }
@@ -1013,8 +1038,8 @@ impl App {
             match kind {
                 Kind::Rail => paint_rail(gfx, &mut canvas, st),
                 Kind::Clock => paint_clock(gfx, &canvas, st),
-                Kind::Cards => paint_cards(gfx, &canvas, st),
-                Kind::Entry => paint_entry(gfx, &canvas, st),
+                Kind::Cards => paint_cards(gfx, &mut canvas, st),
+                Kind::Entry => paint_entry(gfx, &mut canvas, st),
                 Kind::Drawer => paint_drawer(gfx, &mut canvas, st),
             }
             unsafe { canvas.end() };
@@ -1032,6 +1057,8 @@ fn shadow(c: &Canvas, l: f32, t: f32, r: f32, b: f32, radius: f32) {
 fn paint_rail(g: &mut Gfx, c: &mut Canvas, st: &State) {
     let h = c.h as f32 / st.scale;
     c.fill_round(-24.0, 0.0, RAIL_W, h, 22.0, rgba(0x0B0F16D9));
+    c.draw_glass(g, -24.0, 0.0, RAIL_W, h, 22.0);
+    c.fill_round(-24.0, 0.0, RAIL_W, h, 22.0, rgba(0x0A0E15B4));
     c.fill_rect(RAIL_W - 1.0, 0.0, RAIL_W, h, rgba(0xFFFFFF0D));
 
     let start = 22.0;
@@ -1085,7 +1112,7 @@ fn paint_clock(g: &mut Gfx, c: &Canvas, st: &State) {
     c.text_nowrap(g, &st.date, 2.0, 56.0, 320.0, 78.0, 11.5, DWRITE_FONT_WEIGHT_NORMAL, rgba(0x7F8DA2FF));
 }
 
-fn paint_cards(g: &mut Gfx, c: &Canvas, st: &State) {
+fn paint_cards(g: &mut Gfx, c: &mut Canvas, st: &State) {
     let th = todo_h(st.todo.len());
     let l = SH;
     let t = SH;
@@ -1093,6 +1120,8 @@ fn paint_cards(g: &mut Gfx, c: &Canvas, st: &State) {
 
     shadow(c, l, t, r, t + th, 18.0);
     c.fill_round(l, t, r, t + th, 18.0, rgba(C_PANEL));
+    c.draw_glass(g, l, t, r, t + th, 18.0);
+    c.fill_round(l, t, r, t + th, 18.0, rgba(0x0C111ACC));
     c.stroke_round(l, t, r, t + th, 18.0, rgba(C_BORDER), 1.0);
 
     c.text_nowrap(g, "今日待办", l + CARD_PAD, t + 15.0, r - 100.0, t + 36.0, 12.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, rgba(0xB9C6DAFF));
@@ -1133,6 +1162,8 @@ fn paint_cards(g: &mut Gfx, c: &Canvas, st: &State) {
     let nt = t + th + CARD_GAP;
     shadow(c, l, nt, r, nt + NOTES_H, 18.0);
     c.fill_round(l, nt, r, nt + NOTES_H, 18.0, rgba(C_PANEL));
+    c.draw_glass(g, l, nt, r, nt + NOTES_H, 18.0);
+    c.fill_round(l, nt, r, nt + NOTES_H, 18.0, rgba(0x0C111ACC));
     c.stroke_round(l, nt, r, nt + NOTES_H, 18.0, rgba(C_BORDER), 1.0);
     c.text_nowrap(g, "随笔", l + CARD_PAD, nt + 15.0, r - 120.0, nt + 36.0, 12.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, rgba(0xB9C6DAFF));
     c.text(g, &st.notes, l + CARD_PAD, nt + 44.0, r - CARD_PAD, nt + NOTES_H - 30.0, 12.8, DWRITE_FONT_WEIGHT_NORMAL, rgba(0xC3CFE0FF));
@@ -1143,7 +1174,7 @@ fn paint_cards(g: &mut Gfx, c: &Canvas, st: &State) {
     c.text_right(g, "自动保存", l + CARD_W - CARD_PAD - 120.0, nt + NOTES_H - 26.0, r - CARD_PAD, nt + NOTES_H - 8.0, 10.0, DWRITE_FONT_WEIGHT_NORMAL, rgba(0x5B6779FF));
 }
 
-fn paint_entry(g: &mut Gfx, c: &Canvas, st: &State) {
+fn paint_entry(g: &mut Gfx, c: &mut Canvas, st: &State) {
     let l = SH;
     let r = SH + ENTRY_W;
     let t1 = SH;
@@ -1157,6 +1188,8 @@ fn paint_entry(g: &mut Gfx, c: &Canvas, st: &State) {
         let hovered = st.hover == (Kind::Entry, i);
         let bg = if hovered { 0xFFFFFF0F } else { 0xFFFFFF08 };
         c.fill_round(l, *t, r, *t + ENTRY_H, 16.0, rgba(bg));
+        c.draw_glass(g, l, *t, r, *t + ENTRY_H, 16.0);
+        c.fill_round(l, *t, r, *t + ENTRY_H, 16.0, rgba(0x0D121BC0));
         c.stroke_round(l, *t, r, *t + ENTRY_H, 16.0, rgba(0xFFFFFF16), 1.0);
 
         let ix = l + 10.0;
@@ -1195,9 +1228,9 @@ fn paint_drawer(g: &mut Gfx, c: &mut Canvas, st: &State) {
     let hub_bottom = h - 20.0;
     let panel_w = RAIL_ICON + (POP_W - RAIL_ICON) * pw;
     let panel_h = RAIL_ICON + (POP_H - RAIL_ICON) * ph;
-    let l = hub_l;
+    let l = hub_l + (POP_LEFT - hub_l) * pw;
     let t = hub_bottom - panel_h;
-    let r = hub_l + panel_w;
+    let r = l + panel_w;
     let b = hub_bottom;
     // 圆角跟着宽度进度走：起手是按钮的 13，长成面板时收到 22
     let radius = POP_R_MIN + (POP_R_MAX - POP_R_MIN) * pw;
@@ -1208,6 +1241,8 @@ fn paint_drawer(g: &mut Gfx, c: &mut Canvas, st: &State) {
         c.fill_round(l - e, t - e + 3.0, r + e, b + e + 3.0, radius + e, color(0.0, 0.0, 0.0, a * (0.3 + 0.7 * grow)));
     }
     c.fill_round(l, t, r, b, radius, color(0.067, 0.090, 0.122, 0.70 + 0.28 * grow));
+    c.draw_glass(g, l, t, r, b, radius);
+    c.fill_round(l, t, r, b, radius, color(0.055, 0.075, 0.105, 0.42 + 0.38 * grow));
     c.stroke_round(l, t, r, b, radius, color(1.0, 1.0, 1.0, 0.10 * grow), 1.0);
 
     // 内容裁进面板：生长过程中图标不会漏到框外
