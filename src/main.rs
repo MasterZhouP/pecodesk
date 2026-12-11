@@ -125,8 +125,11 @@ fn main() {
 fn real_main() {
     unsafe {
         log("boot");
-        // 单实例：已在运行就安静退出，避免多份面板叠加
-        {
+        // 单实例：已在运行就安静退出，避免多份面板叠加（测试开关除外）
+        let testing = std::env::args().any(|a| {
+            matches!(a.as_str(), "--dump" | "--dump-t" | "--orgtest" | "--acttest" | "--selftest")
+        });
+        if !testing {
             use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
             use windows::core::w;
             use windows::Win32::System::Threading::CreateMutexW;
@@ -992,6 +995,7 @@ fn paint_drawer(g: &mut Gfx, c: &mut Canvas, st: &State) {
         }
     }
 }
+
 
 
 
