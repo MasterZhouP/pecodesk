@@ -421,9 +421,7 @@ unsafe fn create_panels(scale: f32, work: (f32, f32, f32, f32)) {
     for (kind, hwnd) in [(Kind::Rail, rail), (Kind::Clock, clock), (Kind::Cards, cards), (Kind::Entry, entry)] {
         let _ = kind;
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        if !hwnd.0.is_null() {
-            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        }
+        place_on_desktop(hwnd);
     }
     APP.with(|a| {
         let mut b = a.borrow_mut();
@@ -448,6 +446,29 @@ unsafe fn create_panels(scale: f32, work: (f32, f32, f32, f32)) {
     });
 
     let _ = SetTimer(Some(rail), 1, 1000, None);
+}
+
+/// 把面板放回桌面层：紧贴壁纸之上、所有普通窗口之下。
+/// 不做 TOPMOST，否则最大化任何应用它都会浮在上层挡住内容。
+unsafe fn place_on_desktop(hwnd: HWND) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    use windows::core::w;
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindow, GW_HWNDPREV, HWND_NOTOPMOST};
+    // 先摘掉置顶，否则插到普通窗口下也仍是 topmost 层
+    let _ = SetWindowPos(hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    let progman = FindWindowW(w!("Progman"), PCWSTR::null()).unwrap_or_default();
+    let mut after = HWND(std::ptr::null_mut());
+    if !progman.0.is_null() {
+        after = GetWindow(progman, GW_HWNDPREV).unwrap_or_default();
+    }
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    if after.0.is_null() {
+        let _ = SetWindowPos(hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, flags);
+    } else {
+        let _ = SetWindowPos(hwnd, Some(after), 0, 0, 0, 0, flags);
+    }
 }
 
 unsafe fn make_panel(x: f32, y: f32, w: f32, h: f32, scale: f32) -> HWND {
@@ -894,6 +915,7 @@ impl App {
                     let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
                 }
                 let _ = ShowWindow(p.hwnd, SW_HIDE);
+                place_on_desktop(p.hwnd);
             }
             p.canvas = None; // 收回结束才释放画布
         }
@@ -911,7 +933,7 @@ impl App {
             self.st.pop_target = 1.0;
             if let Some(p) = self.panels.iter().find(|p| p.kind == Kind::Drawer) {
                 unsafe {
-                    let _ = SetWindowPos(p.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    let _ = SetWindowPos(p.hwnd, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                     let _ = ShowWindow(p.hwnd, SW_SHOWNOACTIVATE);
                     let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(p.hwnd);
                 }
@@ -1263,6 +1285,7 @@ fn paint_drawer(g: &mut Gfx, c: &mut Canvas, st: &State) {
 
     c.pop_clip();
 }
+
 
 
 

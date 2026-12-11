@@ -51,8 +51,9 @@ pub struct Gfx {
     pub dwrite: IDWriteFactory,
     pub wic: IWICImagingFactory,
     formats: HashMap<(u32, i32), IDWriteTextFormat>,
-    /// 缓存的是 WIC 位图源（与设备无关）；真正贴图时再按各自画布创建 D2D 位图。
-    icons: HashMap<String, Option<IWICBitmapSource>>,
+    /// 缓存的是已缩放到目标物理像素的原始 BGRA 像素（设备无关）。
+    /// 只存小图，不再挂着 256px 的 WIC 源，131 个图标也只是几 MB。
+    icons: HashMap<String, Option<(u32, std::sync::Arc<Vec<u8>>)>>,
 }
 
 impl Gfx {
@@ -101,7 +102,7 @@ impl Gfx {
 
     /// 系统图标：取 256px 源，用 WIC Fant（三次卷积）预缩放到物理像素，
     /// 只返回设备无关的 WIC 源，由各画布按自身设备创建 D2D 位图。
-    pub unsafe fn icon(&mut self, path: &str, phys: u32) -> Option<IWICBitmapSource> {
+    pub unsafe fn icon(&mut self, path: &str, phys: u32) -> Option<(u32, std::sync::Arc<Vec<u8>>)> {
         let key = format!("{}|{}", path, phys);
         if let Some(v) = self.icons.get(&key) {
             return v.clone();
@@ -111,7 +112,7 @@ impl Gfx {
         src
     }
 
-    unsafe fn load_icon_inner(&mut self, path: &str, phys: u32) -> Option<IWICBitmapSource> {
+    unsafe fn load_icon_inner(&mut self, path: &str, phys: u32) -> Option<(u32, std::sync::Arc<Vec<u8>>)> {
         let w = wide(path);
         let factory: IShellItemImageFactory = SHCreateItemFromParsingName(PCWSTR(w.as_ptr()), None).ok()?;
         let hbmp = factory
@@ -130,7 +131,11 @@ impl Gfx {
             .ok()?;
 
         let out: IWICBitmapSource = scaler.cast().ok()?;
-        Some(out)
+        let n = target;
+        let stride = n * 4;
+        let mut buf = vec![0u8; (stride * n) as usize];
+        out.CopyPixels(std::ptr::null(), stride, &mut buf).ok()?;
+        Some((n, std::sync::Arc::new(buf)))
     }
 }
 
@@ -392,9 +397,18 @@ impl Canvas {
         let key = format!("{}|{}", path, phys);
         let mut bmp = self.icons.get(&key).cloned();
         if bmp.is_none() {
-            if let Some(src) = unsafe { gfx.icon(path, phys) } {
+            if let Some((n, buf)) = unsafe { gfx.icon(path, phys) } {
                 let props = D2D1_BITMAP_PROPERTIES { pixelFormat: pixel_format(), dpiX: 96.0, dpiY: 96.0 };
-                let created = unsafe { self.rt.CreateBitmapFromWicBitmap(&src, Some(&props)).ok() };
+                let created = unsafe {
+                    self.rt
+                        .CreateBitmap(
+                            D2D_SIZE_U { width: n, height: n },
+                            Some(buf.as_ptr() as *const core::ffi::c_void),
+                            n * 4,
+                            &props,
+                        )
+                        .ok()
+                };
                 if let Some(b) = &created {
                     self.icons.insert(key, b.clone());
                 }
@@ -424,6 +438,8 @@ impl Canvas {
 fn v2(x: f32, y: f32) -> windows_numerics::Vector2 {
     windows_numerics::Vector2 { x, y }
 }
+
+
 
 
 
