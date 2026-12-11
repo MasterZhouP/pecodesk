@@ -349,18 +349,54 @@ pub fn info(msg: &str) {
     }
 }
 
-/// 收纳目标目录：data\config.txt 里的 storage= 优先，其次 %USERPROFILE%\Desk
-pub fn storage_dir() -> String {
-    let cfg = app_dir().join("config.txt");
-    if let Ok(s) = std::fs::read_to_string(&cfg) {
+/// 读 data\config.txt 的 key=value
+pub fn cfg_get(key: &str) -> Option<String> {
+    let p = app_dir().join("config.txt");
+    let s = std::fs::read_to_string(p).ok()?;
+    for line in s.lines() {
+        let line = line.trim();
+        if line.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            if k.trim() == key {
+                return Some(v.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+/// 写回 data\config.txt，保留其它键
+pub fn cfg_set(key: &str, val: &str) {
+    let p = app_dir().join("config.txt");
+    let mut lines: Vec<String> = Vec::new();
+    let mut done = false;
+    if let Ok(s) = std::fs::read_to_string(&p) {
         for line in s.lines() {
-            let line = line.trim();
-            if let Some(v) = line.strip_prefix("storage=") {
-                let v = v.trim();
-                if !v.is_empty() {
-                    return v.to_string();
+            let t = line.trim();
+            if !t.starts_with('#') {
+                if let Some((k, _)) = t.split_once('=') {
+                    if k.trim() == key {
+                        lines.push(format!("{}={}", key, val));
+                        done = true;
+                        continue;
+                    }
                 }
             }
+            lines.push(line.to_string());
+        }
+    }
+    if !done {
+        lines.push(format!("{}={}", key, val));
+    }
+    let _ = std::fs::write(&p, lines.join("\n") + "\n");
+}
+/// 收纳目标目录：data\config.txt 里的 storage= 优先，其次 %USERPROFILE%\Desk
+pub fn storage_dir() -> String {
+    if let Some(v) = cfg_get("storage") {
+        if !v.is_empty() {
+            return v;
         }
     }
     let home = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\".into());
@@ -660,6 +696,7 @@ pub unsafe fn set_autostart(on: bool) -> Result<(), String> {
     let _ = RegCloseKey(key);
     ok
 }
+
 
 
 

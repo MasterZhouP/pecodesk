@@ -191,6 +191,9 @@ fn real_main() {
                 if let Some(p) = app.panels.iter().find(|p| p.kind == Kind::Rail) {
                     unsafe { sys::tray_add(p.hwnd); }
                 }
+                if sys::cfg_get("hideicons").as_deref() != Some("0") {
+                    unsafe { sys::show_desktop_icons(false); }
+                }
             }
         });
 
@@ -989,6 +992,7 @@ fn paint_drawer(g: &mut Gfx, c: &mut Canvas, st: &State) {
         }
     }
 }
+
 
 
 

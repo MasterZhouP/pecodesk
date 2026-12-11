@@ -63,7 +63,8 @@ cargo build --release
 data\apps.txt    名称|exe路径，一行一个，最多显示 7 个（首次运行自动探测豆包/WorkBuddy/DeepSeek/Cherry/微信/Edge，找不到就用资源管理器+记事本+设置兜底）
 data\todo.txt    [ ] 未完成 / [x] 已完成
 data\notes.txt   随笔正文
-data\config.txt  storage=D:\Desk，收纳目标目录；不写就收到 %USERPROFILE%\Desk
+data\config.txt  storage=D:\Desk      收纳目标目录，不写就收到 %USERPROFILE%\Desk
+                 hideicons=1          启动时隐藏 Windows 桌面图标（默认 1；托盘里切换会写回这里）
 ```
 
 改完重启程序生效。
