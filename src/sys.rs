@@ -257,14 +257,71 @@ pub fn load_apps() -> Vec<(String, String)> {
             return v;
         }
     }
-    let defaults = vec![
-        ("豆包", "D:\\Doubao\\app\\Doubao.exe"),
-        ("WorkBuddy", "D:\\WorkBuddy\\WorkBuddy.exe"),
-        ("DeepSeek", "D:\\DeepSeekHarness\\DeepSeek Harness.exe"),
-        ("Cherry", "C:\\Users\\74994\\AppData\\Local\\Programs\\Cherry Studio\\Cherry Studio.exe"),
-        ("微信", "D:\\Weixin\\Weixin.exe"),
-        ("Edge", "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"),
+    // 首次运行：自动探测常见程序，任何机器上都不会是空栏
+    let mut defaults: Vec<(String, String)> = Vec::new();
+    let candidates: [(&str, [&str; 3]); 6] = [
+        (
+            "豆包",
+            [
+                "D:\\Doubao\\app\\Doubao.exe",
+                "C:\\Program Files\\Doubao\\Doubao.exe",
+                "C:\\Program Files (x86)\\Doubao\\Doubao.exe",
+            ],
+        ),
+        (
+            "WorkBuddy",
+            [
+                "D:\\WorkBuddy\\WorkBuddy.exe",
+                "C:\\Program Files\\WorkBuddy\\WorkBuddy.exe",
+                "C:\\Program Files (x86)\\WorkBuddy\\WorkBuddy.exe",
+            ],
+        ),
+        (
+            "DeepSeek",
+            [
+                "D:\\DeepSeekHarness\\DeepSeek Harness.exe",
+                "C:\\Program Files\\DeepSeekHarness\\DeepSeek Harness.exe",
+                "C:\\Program Files (x86)\\DeepSeekHarness\\DeepSeek Harness.exe",
+            ],
+        ),
+        (
+            "Cherry",
+            [
+                "C:\\Program Files\\Cherry Studio\\Cherry Studio.exe",
+                "C:\\Program Files (x86)\\Cherry Studio\\Cherry Studio.exe",
+                "C:\\Users\\Public\\Cherry Studio\\Cherry Studio.exe",
+            ],
+        ),
+        (
+            "微信",
+            ["D:\\Weixin\\Weixin.exe", "C:\\Program Files\\Tencent\\Weixin\\Weixin.exe", ""],
+        ),
+        (
+            "Edge",
+            [
+                "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+                "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+                "",
+            ],
+        ),
     ];
+    for (name, paths) in candidates {
+        if let Some(p) = paths.iter().find(|p| !p.is_empty() && Path::new(p).exists()) {
+            defaults.push((name.to_string(), p.to_string()));
+        }
+    }
+    // 兜底：任何 Windows 都有的三个
+    if defaults.len() < 3 {
+        for (name, p) in [
+            ("资源管理器", "C:\\Windows\\explorer.exe"),
+            ("记事本", "C:\\Windows\\System32\\notepad.exe"),
+            ("设置", "C:\\Windows\\ImmersiveControlPanel\\SystemSettings.exe"),
+        ] {
+            if defaults.iter().all(|(_, e)| e != p) && Path::new(p).exists() {
+                defaults.push((name.to_string(), p.to_string()));
+            }
+        }
+    }
     let mut s = String::from("# 一行一个：名称|exe 完整路径\n");
     for (n, p) in &defaults {
         s.push_str(&format!("{}|{}\n", n, p));
@@ -292,8 +349,22 @@ pub fn info(msg: &str) {
     }
 }
 
+/// 收纳目标目录：data\config.txt 里的 storage= 优先，其次 %USERPROFILE%\Desk
 pub fn storage_dir() -> String {
-    "D:\\Desk".to_string()
+    let cfg = app_dir().join("config.txt");
+    if let Ok(s) = std::fs::read_to_string(&cfg) {
+        for line in s.lines() {
+            let line = line.trim();
+            if let Some(v) = line.strip_prefix("storage=") {
+                let v = v.trim();
+                if !v.is_empty() {
+                    return v.to_string();
+                }
+            }
+        }
+    }
+    let home = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\".into());
+    format!("{}\\Desk", home)
 }
 
 /// 桌面真实路径：优先读注册表 User Shell Folders，取不到就退回固定目录

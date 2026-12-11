@@ -1,4 +1,4 @@
-# PecoDesk 卸载脚本
+﻿# PecoDesk 卸载脚本
 # 删除程序、开机自启快捷方式；配置与随笔默认保留，加 -Purge 一起删。
 
 param([switch]$Purge)

@@ -1,4 +1,4 @@
-# PecoDesk 安装脚本（无需管理员权限）
+﻿# PecoDesk 安装脚本（无需管理员权限）
 # 用法：右键"使用 PowerShell 运行"，或在终端执行 .\install.ps1
 
 $ErrorActionPreference = "Stop"

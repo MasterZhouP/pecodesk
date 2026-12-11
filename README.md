@@ -30,12 +30,16 @@
 ## 快速开始
 
 ```powershell
-git clone https://github.com/<you>/pecodesk.git
+git clone https://github.com/MasterZhouP/pecodesk.git
 cd pecodesk
 .\build.ps1
 ```
 
-产物在 `target\x86_64-pc-windows-gnu\release\pecodesk.exe`，双击即可运行；也可以 `.\install.ps1` 把它放进 `%LOCALAPPDATA%\PecoDesk` 并创建开机自启快捷方式。
+产物在 `target\x86_64-pc-windows-gnu\release\pecodesk.exe`，双击即可运行。
+
+想让它开机就在，跑一次 `.\install.ps1`：把 exe 复制到 `%LOCALAPPDATA%\PecoDesk`，在启动文件夹建一个快捷方式，然后拉起程序。`.\uninstall.ps1` 可撤销（配置与随笔默认保留，`-Purge` 才删）。
+
+也可以直接从 [Releases](https://github.com/MasterZhouP/pecodesk/releases) 下载 exe，绿色版，双击就跑。
 
 ### 从源码手搓（无 Visual Studio）
 
@@ -56,9 +60,10 @@ cargo build --release
 首次运行会在 exe 同级创建 `data\`（不可写时退回 `%LOCALAPPDATA%\PecoDesk`）：
 
 ```
-data\apps.txt    名称|exe路径，一行一个，最多显示 7 个
+data\apps.txt    名称|exe路径，一行一个，最多显示 7 个（首次运行自动探测豆包/WorkBuddy/DeepSeek/Cherry/微信/Edge，找不到就用资源管理器+记事本+设置兜底）
 data\todo.txt    [ ] 未完成 / [x] 已完成
 data\notes.txt   随笔正文
+data\config.txt  storage=D:\Desk，收纳目标目录；不写就收到 %USERPROFILE%\Desk
 ```
 
 改完重启程序生效。

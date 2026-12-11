@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 
 # 链接器：优先用环境变量，其次用仓库旁边的 tools\llvm-mingw-*，最后用 PATH 里的 gcc
 $mingw = $env:PECODESK_MINGW
