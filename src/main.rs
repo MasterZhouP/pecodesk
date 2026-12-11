@@ -35,6 +35,26 @@ const ENTRY_GAP: f32 = 10.0;
 const NOTES_H: f32 = 196.0;
 const CARD_GAP: f32 = 14.0;
 
+// —— Hub 弹出面板 ——
+const POP_W: f32 = 900.0;
+const POP_H: f32 = 520.0;
+const POP_R_MIN: f32 = 13.0;      // 与 Hub 按钮同一圆角，起手无跳变
+const POP_R_MAX: f32 = 22.0;
+const POP_PAD: f32 = 36.0;
+const POP_HEAD: f32 = 78.0;
+const POP_CELL_W: f32 = 138.0;
+const POP_CELL_H: f32 = 104.0;
+const POP_COLS: usize = 6;
+const POP_ROWS: usize = 4;
+const POP_STAGGER: f32 = 0.026;   // 图标逐个进入的相位差
+const POP_ITEM_DUR: f32 = 0.42;   // 单图标自身的进出时长
+const POP_OMEGA_W: f32 = 26.0;    // 宽度弹簧：先横向展开
+const POP_OMEGA_H: f32 = 19.0;    // 高度弹簧：略慢，形成"长出来"的形变
+const POP_ZETA_W: f32 = 0.92;     // 高阻尼，不甩尾
+const POP_ZETA_H: f32 = 0.95;
+const TIMER_ANIM: usize = 2;
+const ANIM_MS: u32 = 15;
+
 const C_PANEL: u32 = 0x12171FEF;
 const C_BORDER: u32 = 0xFFFFFF14;
 const C_TEXT: u32 = 0xE8EDF5FF;
@@ -73,6 +93,42 @@ struct State {
     drawer_scroll: usize,
     work: (f32, f32, f32, f32),
     tick: u32,
+    // 弹出面板动画
+    pop_w: Spring,
+    pop_h: Spring,
+    pop_target: f32,
+    pop_last: u64,
+    pop_anim: bool,
+}
+
+/// 临界阻尼附近的一维弹簧，位置单位是 0..1 的进度
+#[derive(Clone, Copy, Default)]
+struct Spring {
+    x: f32,
+    v: f32,
+}
+
+impl Spring {
+    fn step(&mut self, target: f32, omega: f32, zeta: f32, dt: f32) {
+        let k = omega * omega;
+        let c = 2.0 * zeta * omega;
+        let a = -k * (self.x - target) - c * self.v;
+        self.v += a * dt;
+        self.x += self.v * dt;
+    }
+
+    fn settled(&self, target: f32) -> bool {
+        (self.x - target).abs() < 0.002 && self.v.abs() < 0.03
+    }
+}
+
+fn clamp01(t: f32) -> f32 {
+    t.clamp(0.0, 1.0)
+}
+
+fn ease_out_cubic(t: f32) -> f32 {
+    let t = clamp01(t);
+    1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t)
 }
 
 struct App {
@@ -127,7 +183,7 @@ fn real_main() {
         log("boot");
         // 单实例：已在运行就安静退出，避免多份面板叠加（测试开关除外）
         let testing = std::env::args().any(|a| {
-            matches!(a.as_str(), "--dump" | "--dump-t" | "--orgtest" | "--acttest" | "--selftest")
+            matches!(a.as_str(), "--dump" | "--dump-t" | "--pop" | "--orgtest" | "--acttest" | "--selftest")
         });
         if !testing {
             use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
@@ -180,6 +236,11 @@ fn real_main() {
             drawer_scroll: 0,
             work,
             tick: 0,
+            pop_w: Spring::default(),
+            pop_h: Spring::default(),
+            pop_target: 0.0,
+            pop_last: 0,
+            pop_anim: false,
         };
 
         let app = App { gfx, st, panels: Vec::new() };
@@ -236,10 +297,12 @@ fn real_main() {
         APP.with(|a| {
             let mut b = a.borrow_mut();
             if let Some(app) = b.as_mut() {
-                app.ensure_drawer_canvas();
-                if let Some(i) = app.panels.iter().position(|p| p.kind == Kind::Drawer) {
-                    if let Some(mut cv) = app.panels[i].canvas.take() {
-                        let App { gfx, st, .. } = app;
+                let hwnd = app.drawer_hwnd().unwrap_or_default();
+                let App { gfx, st, .. } = app;
+                let cw = ((st.work.2 - st.work.0) * st.scale) as i32;
+                let chh = ((st.work.3 - st.work.1) * st.scale) as i32;
+                if let Ok(mut cv) = unsafe { crate::gfx::Canvas::new(gfx, hwnd, st.scale, cw, chh) } {
+                    {
                         unsafe { cv.begin() };
                         if !std::env::args().any(|a| a == "--dump-t") {
                             cv.fill_rect(0.0, 0.0, cv.w as f32 / cv.scale, cv.h as f32 / cv.scale, rgba(0x171A21FF));
@@ -262,7 +325,31 @@ fn real_main() {
                         cv.set_offset(0.0, 0.0);
                         unsafe { cv.end() };
                         cv.save_bmp("D:/Dsektop_meihua/rs/dump_all.bmp");
-                        app.panels[i].canvas = Some(cv);
+                    }
+                }
+            }
+        });
+        return;
+    }
+
+    if std::env::args().any(|a| a == "--pop") {
+        APP.with(|a| {
+            let mut b = a.borrow_mut();
+            if let Some(app) = b.as_mut() {
+                app.ensure_drawer_canvas();
+                app.st.drawer_items = sys::scan_apps();
+                for (idx, p) in [0.06f32, 0.18, 0.35, 0.62, 1.0].iter().enumerate() {
+                    app.st.pop_w = Spring { x: *p, v: 0.0 };
+                    app.st.pop_h = Spring { x: *p, v: 0.0 };
+                    if let Some(i) = app.panels.iter().position(|p| p.kind == Kind::Drawer) {
+                        if let Some(mut cv) = app.panels[i].canvas.take() {
+                            let App { gfx, st, .. } = app;
+                            unsafe { cv.begin() };
+                            paint_drawer(gfx, &mut cv, st);
+                            unsafe { cv.end() };
+                            cv.save_bmp(&format!("D:/Dsektop_meihua/rs/pop_{}.bmp", idx));
+                            app.panels[i].canvas = Some(cv);
+                        }
                     }
                 }
             }
@@ -300,7 +387,11 @@ unsafe fn create_panels(scale: f32, work: (f32, f32, f32, f32)) {
         ENTRY_H * 2.0 + ENTRY_GAP + SH * 2.0,
         scale,
     );
-    let drawer = make_panel(wl, wt, wr - wl, wb - wt, scale);
+    // 只占左下角一块：面板最大 900x520，四周留 20 的阴影余量。
+    // 点击面板外部靠 SetCapture 接住，不再用全屏窗口，省掉每帧 22MB 上传。
+    let pop_w = (POP_W + 40.0).min(wr - wl);
+    let pop_h = (POP_H + 40.0).min(wb - wt);
+    let drawer = make_panel(wl, wb - pop_h, pop_w, pop_h, scale);
 
     APP.with(|a| {
         let mut b = a.borrow_mut();
@@ -502,7 +593,26 @@ impl App {
             return Some(LRESULT(0));
         }
         if msg == WM_TIMER {
-            self.on_tick();
+            if w.0 == TIMER_ANIM {
+                self.pop_tick();
+            } else {
+                self.on_tick();
+            }
+            return Some(LRESULT(0));
+        }
+        // 分辨率/DPI/显示器变化：几何全部重算，先立刻收回，避免残留错位的面
+        if msg == WM_DISPLAYCHANGE || msg == WM_DPICHANGED {
+            if self.st.drawer_open {
+                self.st.pop_w = Spring::default();
+                self.st.pop_h = Spring::default();
+                self.finish_close();
+            }
+            return Some(LRESULT(0));
+        }
+        if msg == WM_CAPTURECHANGED {
+            if kind == Kind::Drawer && self.st.drawer_open {
+                self.close_drawer();
+            }
             return Some(LRESULT(0));
         }
         if msg == WM_DESTROY {
@@ -692,40 +802,140 @@ impl App {
         }
     }
 
+    fn drawer_hwnd(&self) -> Option<HWND> {
+        self.panels.iter().find(|p| p.kind == Kind::Drawer).map(|p| p.hwnd)
+    }
+
+    /// 系统「显示动画」总开关关闭时走 reduced-motion 降级
+    fn motion_ok() -> bool {
+        let mut on = windows::core::BOOL(1);
+        let r = unsafe {
+            SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION,
+                0,
+                Some(&mut on as *mut _ as *mut std::ffi::c_void),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+        };
+        r.is_ok() && on.as_bool()
+    }
+
+    /// 面板贴着 Hub 按钮左下角生长：锚点固定，宽高各自独立插值，不做整体缩放
+    fn pop_geometry(&self, h: f32) -> (f32, f32, f32, f32, f32) {
+        let pw = self.st.pop_w.x.clamp(0.0, 1.0);
+        let ph = self.st.pop_h.x.clamp(0.0, 1.0);
+        let hub_l = (RAIL_W - RAIL_ICON) * 0.5;
+        let hub_bottom = h - 20.0;
+        let w = RAIL_ICON + (POP_W - RAIL_ICON) * pw;
+        let hh = RAIL_ICON + (POP_H - RAIL_ICON) * ph;
+        let radius = POP_R_MIN + (POP_R_MAX - POP_R_MIN) * pw;
+        (hub_l, hub_bottom - hh, hub_l + w, hub_bottom, radius)
+    }
+
+    fn start_pop_anim(&mut self) {
+        let Some(hwnd) = self.drawer_hwnd() else { return };
+        if !Self::motion_ok() {
+            self.st.pop_w = Spring { x: self.st.pop_target, v: 0.0 };
+            self.st.pop_h = Spring { x: self.st.pop_target, v: 0.0 };
+            self.st.pop_anim = false;
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_ANIM);
+            }
+            if self.st.pop_target < 0.5 {
+                self.finish_close();
+            }
+            return;
+        }
+        self.st.pop_last = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
+        if !self.st.pop_anim {
+            self.st.pop_anim = true;
+            unsafe {
+                let _ = SetTimer(Some(hwnd), TIMER_ANIM, ANIM_MS, None);
+            }
+        }
+    }
+
+    fn pop_tick(&mut self) {
+        let now = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
+        let mut remain = ((now.saturating_sub(self.st.pop_last)) as f32 / 1000.0).clamp(0.0, 0.05);
+        self.st.pop_last = now;
+        let target = self.st.pop_target;
+        // 固定 8ms 子步：不同刷新率下手感一致，中途反向时速度也连续
+        while remain > 0.0 {
+            let step = remain.min(0.008);
+            self.st.pop_w.step(target, POP_OMEGA_W, POP_ZETA_W, step);
+            self.st.pop_h.step(target, POP_OMEGA_H, POP_ZETA_H, step);
+            remain -= step;
+        }
+        let settled = self.st.pop_w.settled(target) && self.st.pop_h.settled(target);
+        if settled {
+            self.st.pop_w = Spring { x: target, v: 0.0 };
+            self.st.pop_h = Spring { x: target, v: 0.0 };
+            self.st.pop_anim = false;
+            if let Some(hwnd) = self.drawer_hwnd() {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_ANIM);
+                }
+            }
+        }
+        self.paint_kind(Kind::Drawer);
+        if settled && target < 0.5 {
+            self.finish_close();
+        }
+    }
+
+    fn finish_close(&mut self) {
+        self.st.drawer_open = false;
+        self.st.pop_target = 0.0;
+        if let Some(p) = self.panels.iter_mut().find(|p| p.kind == Kind::Drawer) {
+            unsafe {
+                // 先清状态再放捕获，避免 WM_CAPTURECHANGED 反过来再触发一次关闭
+                if windows::Win32::UI::Input::KeyboardAndMouse::GetCapture() == p.hwnd {
+                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+                }
+                let _ = ShowWindow(p.hwnd, SW_HIDE);
+            }
+            p.canvas = None; // 收回结束才释放画布
+        }
+    }
+
     fn toggle_drawer(&mut self) {
         if self.st.drawer_open {
             self.close_drawer();
         } else {
             self.ensure_drawer_canvas();
-            log("drawer open");
+            log("popover open");
             self.st.drawer_items = sys::scan_apps();
             self.st.drawer_scroll = 0;
             self.st.drawer_open = true;
+            self.st.pop_target = 1.0;
             if let Some(p) = self.panels.iter().find(|p| p.kind == Kind::Drawer) {
                 unsafe {
                     let _ = SetWindowPos(p.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                     let _ = ShowWindow(p.hwnd, SW_SHOWNOACTIVATE);
+                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(p.hwnd);
                 }
             }
+            self.start_pop_anim();
             self.paint_kind(Kind::Drawer);
-            self.paint_kind(Kind::Entry);
         }
     }
 
     fn close_drawer(&mut self) {
-        log("drawer close");
-        self.st.drawer_open = false;
-        if let Some(p) = self.panels.iter_mut().find(|p| p.kind == Kind::Drawer) {
-            unsafe {
-                let _ = ShowWindow(p.hwnd, SW_HIDE);
-            }
-            p.canvas = None; // 关闭即释放全屏画布
+        if !self.st.drawer_open {
+            return;
+        }
+        log("popover close");
+        self.st.pop_target = 0.0;
+        self.start_pop_anim();
+        if !self.st.pop_anim {
+            self.paint_kind(Kind::Drawer);
         }
     }
 
     fn scroll_drawer(&mut self, delta: i32) {
-        let rows = (self.st.drawer_items.len() + 5) / 6;
-        let max = rows.saturating_sub(4) as i32;
+        let rows = (self.st.drawer_items.len() + POP_COLS - 1) / POP_COLS;
+        let max = rows.saturating_sub(POP_ROWS) as i32;
         let v = (self.st.drawer_scroll as i32 + delta).clamp(0, max);
         self.st.drawer_scroll = v as usize;
         self.paint_kind(Kind::Drawer);
@@ -734,24 +944,22 @@ impl App {
     fn drawer_cell_at(&self, x: f32, y: f32) -> Option<usize> {
         let p = self.panels.iter().find(|p| p.kind == Kind::Drawer)?;
         let c = p.canvas.as_ref()?;
-        let w = c.w as f32 / self.st.scale;
         let h = c.h as f32 / self.st.scale;
-        let pw = 900.0;
-        let ph = 520.0;
-        let px = (w - pw) / 2.0;
-        let py = (h - ph) / 2.0;
-        if x < px || x > px + pw || y < py || y > py + ph {
+        // 面板还在生长/收回时不吃点击，避免误触和"打空"
+        if self.st.pop_w.x < 0.92 || self.st.pop_h.x < 0.92 {
             return None;
         }
-        let gx = px + 36.0;
-        let gy = py + 78.0;
-        let cw = 138.0;
-        let chh = 104.0;
+        let (pl, pt, pr, pb, _) = self.pop_geometry(h);
+        if x < pl || x > pr || y < pt || y > pb {
+            return None;
+        }
+        let gx = pl + POP_PAD;
+        let gy = pt + POP_HEAD;
         if x >= gx && y >= gy {
-            let col = ((x - gx) / cw) as usize;
-            let row = ((y - gy) / chh) as usize;
-            if col < 6 && row < 4 {
-                let i = (self.st.drawer_scroll + row) * 6 + col;
+            let col = ((x - gx) / POP_CELL_W) as usize;
+            let row = ((y - gy) / POP_CELL_H) as usize;
+            if col < POP_COLS && row < POP_ROWS {
+                let i = (self.st.drawer_scroll + row) * POP_COLS + col;
                 if i < self.st.drawer_items.len() {
                     return Some(i);
                 }
@@ -950,51 +1158,125 @@ fn paint_entry(g: &mut Gfx, c: &Canvas, st: &State) {
 fn paint_drawer(g: &mut Gfx, c: &mut Canvas, st: &State) {
     let w = c.w as f32 / st.scale;
     let h = c.h as f32 / st.scale;
-    c.fill_rect(0.0, 0.0, w, h, rgba(0x05080CA8));
+    // 只留 1/255 的黑：肉眼不可见，但让整块区域仍能接住"点空白关闭"
+    c.fill_rect(0.0, 0.0, w, h, color(0.0, 0.0, 0.0, 3.0 / 255.0));
 
-    let pw = 900.0;
-    let ph = 520.0;
-    let px = (w - pw) / 2.0;
-    let py = (h - ph) / 2.0;
-    shadow(c, px, py, px + pw, py + ph, 20.0);
-    c.fill_round(px, py, px + pw, py + ph, 20.0, rgba(0x11161EEF));
-    c.stroke_round(px, py, px + pw, py + ph, 20.0, rgba(0xFFFFFF18), 1.0);
+    let pw = st.pop_w.x.clamp(0.0, 1.0);
+    let ph = st.pop_h.x.clamp(0.0, 1.0);
+    if pw <= 0.0 && ph <= 0.0 {
+        return;
+    }
 
-    c.text_nowrap(g, "全部应用", px + 30.0, py + 22.0, px + 300.0, py + 50.0, 15.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, rgba(C_TEXT));
-    c.text_right(
-        g,
-        &format!("共 {} 项 · 滚轮翻页 · 点空白关闭", st.drawer_items.len()),
-        px + pw - 380.0,
-        py + 24.0,
-        px + pw - 30.0,
-        py + 46.0,
-        10.5,
-        DWRITE_FONT_WEIGHT_NORMAL,
-        rgba(0x6F7D91FF),
-    );
+    let hub_l = (RAIL_W - RAIL_ICON) * 0.5;
+    let hub_bottom = h - 20.0;
+    let panel_w = RAIL_ICON + (POP_W - RAIL_ICON) * pw;
+    let panel_h = RAIL_ICON + (POP_H - RAIL_ICON) * ph;
+    let l = hub_l;
+    let t = hub_bottom - panel_h;
+    let r = hub_l + panel_w;
+    let b = hub_bottom;
+    // 圆角跟着宽度进度走：起手是按钮的 13，长成面板时收到 22
+    let radius = POP_R_MIN + (POP_R_MAX - POP_R_MIN) * pw;
+    let grow = ease_out_cubic(ph);
 
-    let gx = px + 36.0;
-    let gy = py + 78.0;
-    let cw = 138.0;
-    let ch = 104.0;
-    for row in 0..4usize {
-        for col in 0..6usize {
-            let i = (st.drawer_scroll + row) * 6 + col;
+    // 阴影用四层圆角叠加，不做模糊，尺寸随面板一起长
+    for (e, a) in [(16.0f32, 0.05f32), (11.0, 0.055), (6.0, 0.06), (3.0, 0.07)] {
+        c.fill_round(l - e, t - e + 3.0, r + e, b + e + 3.0, radius + e, color(0.0, 0.0, 0.0, a * (0.3 + 0.7 * grow)));
+    }
+    c.fill_round(l, t, r, b, radius, color(0.067, 0.090, 0.122, 0.70 + 0.28 * grow));
+    c.stroke_round(l, t, r, b, radius, color(1.0, 1.0, 1.0, 0.10 * grow), 1.0);
+
+    // 内容裁进面板：生长过程中图标不会漏到框外
+    c.push_clip(l + 1.0, t + 1.0, r - 1.0, b - 1.0);
+
+    let head = clamp01((ph - 0.22) / 0.30);
+    if head > 0.01 {
+        c.text_nowrap(
+            g,
+            "全部应用",
+            l + POP_PAD,
+            t + 22.0,
+            l + POP_PAD + 280.0,
+            t + 50.0,
+            15.0,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            color(0.91, 0.93, 0.96, head),
+        );
+        if pw > 0.62 {
+        c.text_right(
+            g,
+            &format!("共 {} 项 · 滚轮翻页 · 点空白关闭", st.drawer_items.len()),
+            (r - 380.0).max(l + POP_PAD + 120.0),
+            t + 24.0,
+            r - POP_PAD,
+            t + 46.0,
+            10.5,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            color(0.44, 0.49, 0.57, head),
+        );
+        }
+    }
+
+    let gx = l + POP_PAD;
+    let gy = t + POP_HEAD;
+    for row in 0..POP_ROWS {
+        for col in 0..POP_COLS {
+            let i = (st.drawer_scroll + row) * POP_COLS + col;
             if i >= st.drawer_items.len() {
                 continue;
             }
-            let (name, path) = &st.drawer_items[i];
-            let x = gx + col as f32 * cw;
-            let y = gy + row as f32 * ch;
-            if st.hover == (Kind::Drawer, i) {
-                c.fill_round(x + 2.0, y + 2.0, x + cw - 6.0, y + ch - 6.0, 14.0, rgba(0xFFFFFF10));
+            // 相位差错落：越靠后的格子进场越晚，但共用同一条弹簧进度
+            let local = ease_out_cubic((ph - 0.30 - i as f32 * POP_STAGGER) / POP_ITEM_DUR);
+            if local <= 0.004 {
+                continue;
             }
-            c.icon_at(g, path, x + (cw - 44.0) / 2.0, y + 14.0, 44.0, name);
-            let short: String = name.chars().take(7).collect();
-            c.text_center(g, &short, x + 2.0, y + 66.0, x + cw - 6.0, y + 92.0, 10.5, DWRITE_FONT_WEIGHT_NORMAL, rgba(0xC6D0DEFF));
+            let (name, path) = &st.drawer_items[i];
+            let x = gx + col as f32 * POP_CELL_W;
+            let y = gy + row as f32 * POP_CELL_H + (1.0 - local) * 10.0;
+            if st.hover == (Kind::Drawer, i) && local > 0.9 {
+                c.fill_round(x + 2.0, y + 2.0, x + POP_CELL_W - 6.0, y + POP_CELL_H - 6.0, 14.0, color(1.0, 1.0, 1.0, 0.06));
+            }
+            c.icon_at_a(g, path, x + (POP_CELL_W - 44.0) / 2.0, y + 14.0, 44.0, name, local);
+            let short: String = if name.chars().count() > 10 {
+                let mut t: String = name.chars().take(9).collect();
+                while t.ends_with(' ') || t.ends_with('-') {
+                    t.pop();
+                }
+                t.push('…');
+                t
+            } else {
+                name.clone()
+            };
+            c.text_center(
+                g,
+                &short,
+                x + 2.0,
+                y + 66.0,
+                x + POP_CELL_W - 6.0,
+                y + 92.0,
+                10.0,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                color(0.78, 0.82, 0.87, local * 0.95),
+            );
         }
     }
+
+    c.pop_clip();
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 

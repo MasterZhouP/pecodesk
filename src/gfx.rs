@@ -363,7 +363,31 @@ impl Canvas {
         Ok(())
     }
 
+    /// 轴对齐裁剪，用于面板生长过程的裁切
+    pub fn push_clip(&self, l: f32, t: f32, r: f32, b: f32) {
+        unsafe {
+            let rect = windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F { left: l, top: t, right: r, bottom: b };
+            self.rt.PushAxisAlignedClip(&rect, windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED);
+        }
+    }
+
+    pub fn pop_clip(&self) {
+        unsafe {
+            self.rt.PopAxisAlignedClip();
+        }
+    }
+
     pub fn icon_at(&mut self, gfx: &mut Gfx, path: &str, l: f32, t: f32, size: f32, fallback: &str) {
+        self.icon_at_a(gfx, path, l, t, size, fallback, 1.0);
+    }
+
+    /// 带不透明度的图标绘制：opacity 只影响绘制，不触发任何重新解码
+    pub fn icon_at_a(&mut self, gfx: &mut Gfx, path: &str, l: f32, t: f32, size: f32, fallback: &str, alpha: f32) {
+        let alpha = alpha.clamp(0.0, 1.0);
+        if alpha <= 0.003 {
+            return;
+        }
+        let _ = &alpha;
         let phys = (size * self.scale).round().max(8.0) as u32;
         let key = format!("{}|{}", path, phys);
         let mut bmp = self.icons.get(&key).cloned();
@@ -383,15 +407,15 @@ impl Canvas {
                 let _ = self.rt.DrawBitmap(
                     &b,
                     Some(&dest),
-                    1.0,
+                    alpha,
                     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                     None,
                 );
             },
             None => {
                 let ch = fallback.chars().next().unwrap_or('?').to_string();
-                self.fill_round(l, t, l + size, t + size, size * 0.28, rgba(0x7AA2FF33));
-                self.text_center(gfx, &ch, l, t, l + size, t + size, size * 0.46, DWRITE_FONT_WEIGHT_SEMI_BOLD, rgba(0xDCE6FFFF));
+                self.fill_round(l, t, l + size, t + size, size * 0.28, color(0.48, 0.64, 1.0, 0.2 * alpha));
+                self.text_center(gfx, &ch, l, t, l + size, t + size, size * 0.46, DWRITE_FONT_WEIGHT_SEMI_BOLD, color(0.86, 0.9, 1.0, alpha));
             }
         }
     }
@@ -400,6 +424,10 @@ impl Canvas {
 fn v2(x: f32, y: f32) -> windows_numerics::Vector2 {
     windows_numerics::Vector2 { x, y }
 }
+
+
+
+
 
 
 
