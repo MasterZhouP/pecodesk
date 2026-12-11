@@ -1,0 +1,21 @@
+# 构建产物与调试文件
+/target
+/data
+/tmp
+
+# 运行时与调试产出
+run.log
+dump_*.bmp
+dump_all.bmp
+*.bmp
+
+# 出图脚本产物
+promo.jpg
+promo_small.jpg
+preview_small.jpg
+shot*.png
+shot*_small.jpg
+crop_*.png
+dbg*.png
+cards_only.png
+make_promo.py

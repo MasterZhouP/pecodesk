@@ -1,0 +1,9 @@
+[build]
+target = "x86_64-pc-windows-gnu"
+
+[target.x86_64-pc-windows-gnu]
+linker = "D:\\Dsektop_meihua\\tools\\llvm-mingw-20261202-ucrt-x86_64\\bin\\x86_64-w64-mingw32-clang.exe"
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[net]
+git-fetch-with-cli = true
